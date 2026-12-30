@@ -1,7 +1,7 @@
 from decimal import Decimal
 from functools import cache
 
-from pydantic import Field, Json
+from pydantic import Field, Json, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from .exceptions import UnknownToken
@@ -64,6 +64,11 @@ class Settings(BaseSettings):
     ENERGY_DELEGATION_MODE_TRC20_TRANSFER_ENERGY_ESTIMATE_OVERRIDE: int | None = None
     ENERGY_DELEGATION_MODE_SEPARATE_BALANCE_AND_ENERGY_ACCOUNTS: bool = False
     ENERGY_DELEGATION_MODE_ENERGY_ACCOUNT_PUB_KEY: str | None = None
+    # Energy rental (used when ENERGY_DELEGATION_MODE is off)
+    ENERGY_RENTAL_API_KEY: SecretStr | None = None
+    ENERGY_RENTAL_API_URL: str = "https://apiv2.tronergy.io/api"
+    ENERGY_RENTAL_TIMEOUT: int = 40
+    ENERGY_RENTAL_BANDWIDTH_TOPUP: Decimal = Decimal("0.4")
     # Voting
     SR_VOTING: bool = False
     SR_VOTES: Json[list[SrVote]] | None = None
