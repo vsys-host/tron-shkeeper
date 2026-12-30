@@ -6,6 +6,7 @@ from tronpy.keys import PrivateKey
 from .config import config
 from .logging import logger
 from .connection_manager import ConnectionManager
+from .energy_rental import rent_energy
 from .wallet_encryption import wallet_encryption
 from .schemas import TronAddress
 from .repositories import KeyRepository
@@ -74,6 +75,15 @@ class Wallet:
                 src_account["public"], dst, int(amount * 1_000_000)
             )
         else:
+            # Returns False and burns TRX as before if the energy can't be rented
+            rent_energy(
+                self.client,
+                src_account["public"],
+                dst,
+                self.contract_address,
+                int(amount * (10 ** config.get_decimal(self.symbol))),
+                reuse_available=config.CONCURRENT_MAX_WORKERS == 1,
+            )
             txn = (
                 self.get_contract()
                 .functions.transfer(

@@ -34,6 +34,7 @@ from .utils import (
     skip_if_running,
 )
 from .connection_manager import ConnectionManager
+from .energy_rental import rent_energy, sweep_order_key
 from .logging import logger
 from .wallet_encryption import wallet_encryption
 
@@ -125,6 +126,7 @@ def transfer_trc20_from(onetime_acc, symbol, store_id: int = 1):
     token_balance = contract.functions.balanceOf(onetime_publ_key)
 
     tx_trx_res = None
+    energy_rented = False
 
     def calc_sun_for_energy_delegation(energy, res):
         trx: int = math.ceil(
@@ -398,24 +400,49 @@ def transfer_trc20_from(onetime_acc, symbol, store_id: int = 1):
 
         main_acc_balance = tron_client.get_account_balance(main_publ_key)
 
-        if main_acc_balance < config.get_internal_trc20_tx_fee():
-            logger.warning(
-                f"Main account hasn't enough currency: balance: {main_acc_balance} need: {config.get_internal_trc20_tx_fee()}.  Terminating transfer."
+        # Without TRX for bandwidth the energy could expire unused
+        energy_rented = (
+            main_acc_balance >= config.ENERGY_RENTAL_BANDWIDTH_TOPUP
+            and rent_energy(
+                tron_client,
+                onetime_publ_key,
+                main_publ_key,
+                contract_address,
+                int(token_balance),
+                order_key=sweep_order_key(
+                    onetime_publ_key, symbol, int(token_balance)
+                ),
             )
-            return
+        )
+        if energy_rented:
+            # Energy is rented, only bandwidth may need TRX
+            trx_to_send = None
+            if not has_free_bw(
+                onetime_publ_key, config.BANDWIDTH_PER_TRC20_TRANSFER_CALL
+            ):
+                trx_to_send = config.ENERGY_RENTAL_BANDWIDTH_TOPUP
+        else:
+            trx_to_send = config.get_internal_trc20_tx_fee()
 
-        tx_trx = tron_client.trx.transfer(
-            main_publ_key,
-            onetime_publ_key,
-            int(config.get_internal_trc20_tx_fee() * 1_000_000),
-        )
-        tx_trx._raw_data["expiration"] = current_timestamp() + 60_000
-        tx_trx = tx_trx.build()
-        tx_trx = tx_trx.sign(main_priv_key)
-        tx_trx_res = tx_trx.broadcast().wait()
-        logger.info(
-            f"Fee sent to {onetime_publ_key} with TXID {tx_trx.txid}. Details: {tx_trx_res}"
-        )
+        if trx_to_send is not None:
+            if main_acc_balance < trx_to_send:
+                logger.warning(
+                    f"Main account hasn't enough currency: balance: {main_acc_balance} need: {trx_to_send}.  Terminating transfer."
+                )
+                return
+
+            tx_trx = tron_client.trx.transfer(
+                main_publ_key,
+                onetime_publ_key,
+                int(trx_to_send * 1_000_000),
+            )
+            tx_trx._raw_data["expiration"] = current_timestamp() + 60_000
+            tx_trx = tx_trx.build()
+            tx_trx = tx_trx.sign(main_priv_key)
+            tx_trx_res = tx_trx.broadcast().wait()
+            logger.info(
+                f"Fee sent to {onetime_publ_key} with TXID {tx_trx.txid}. Details: {tx_trx_res}"
+            )
 
     #
     # Same flow for both modes
@@ -431,6 +458,10 @@ def transfer_trc20_from(onetime_acc, symbol, store_id: int = 1):
     logger.info(
         f"{token_balance / 10**precision} {symbol} sent to {main_publ_key} with {tx_token.txid}. Details: {tx_token_res}"
     )
+
+    if energy_rented and tx_token_res.get("receipt", {}).get("result") != "SUCCESS":
+        # The address has no TRX to burn. Let scan_accounts repeat the sweep
+        raise RuntimeError(f"Sweep {tx_token.txid} with rented energy failed")
 
     if config.ENERGY_DELEGATION_MODE:
         if config.DEVMODE_CELERY_NODELAY:
